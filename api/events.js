@@ -4,7 +4,7 @@
 // Both are hit server-side from Vercel, whose datacenter IP Yahoo sometimes walls with
 // a consent page — the fc.yahoo.com cookie avoids that, and Nasdaq covers the rest.
 // POST body: { stocks: ["AAPL","MSFT"] }
-// Returns: { stockEvents: { "us:AAPL": { earnings, earningsEstimated } }, fetchedAt, errors }
+// Returns: { stockEvents, stockKpis, fetchedAt, errors }
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
 
@@ -50,17 +50,39 @@ function pickYahoo(ce) {
   return { date: new Date(secs[0] * 1000).toISOString().slice(0, 10), estimated: secs.length > 1 };
 }
 
+function pickKpis(result) {
+  const stats = result?.defaultKeyStatistics || {};
+  const financial = result?.financialData || {};
+  const detail = result?.summaryDetail || {};
+  const raw = [
+    ["P/E Ratio", stats.trailingPE ?? detail.trailingPE ?? stats.forwardPE],
+    ["Revenue Growth", financial.revenueGrowth],
+    ["EPS", stats.trailingEps ?? financial.trailingEps],
+    ["Debt/Equity", financial.debtToEquity],
+    ["Profit Margin", financial.profitMargins],
+  ];
+  return raw.map(([label, item]) => {
+    if (item == null) return null;
+    const value = typeof item === "object" ? item.raw : item;
+    if (value == null || !isFinite(Number(value))) return null;
+    const formatted = ["Revenue Growth", "Profit Margin"].includes(label)
+      ? `${(Number(value) * 100).toFixed(1)}%`
+      : Number(value).toFixed(2);
+    return { label, value: formatted };
+  }).filter(Boolean);
+}
+
 async function fromYahoo(ticker) {
   const s = await ensureSession();
   const call = c =>
-    fetch(`https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(ticker)}?modules=calendarEvents&crumb=${encodeURIComponent(c.crumb)}`,
+    fetch(`https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(ticker)}?modules=calendarEvents,defaultKeyStatistics,financialData,summaryDetail&crumb=${encodeURIComponent(c.crumb)}`,
       { headers: { "User-Agent": UA, Cookie: c.cookie } });
   let res = await call(s);
   if (res.status === 401) res = await call(await ensureSession(true)); // stale crumb → refresh once
   const json = await res.json();
-  const ce = json?.quoteSummary?.result?.[0]?.calendarEvents;
-  if (!ce) throw new Error(`YF ${res.status}`);
-  return pickYahoo(ce);
+  const result = json?.quoteSummary?.result?.[0];
+  if (!result) throw new Error(`YF ${res.status}`);
+  return { earnings: pickYahoo(result.calendarEvents), kpis: pickKpis(result) };
 }
 
 async function fromNasdaq(ticker) {
@@ -74,14 +96,14 @@ async function fromNasdaq(ticker) {
   return { date: `${m[3]}-${m[1]}-${m[2]}`, estimated: /estimat/i.test(text) };
 }
 
-async function fetchEarnings(ticker) {
+async function fetchStockData(ticker) {
   try {
     const y = await fromYahoo(ticker);
-    if (y) return y;
+    if (y?.earnings || y?.kpis?.length) return y;
     throw new Error("YF no date");
   } catch (e1) {
     try {
-      return await fromNasdaq(ticker);
+      return { earnings: await fromNasdaq(ticker), kpis: [] };
     } catch (e2) {
       throw new Error(`${e1.message} / ${e2.message}`);
     }
@@ -99,14 +121,16 @@ export default async function handler(req, res) {
   const stocks = Array.isArray(body.stocks) ? [...new Set(body.stocks)] : [];
 
   const stockEvents = {};
+  const stockKpis = {};
   const errors = [];
-  const results = await Promise.allSettled(stocks.map(fetchEarnings));
+  const results = await Promise.allSettled(stocks.map(fetchStockData));
   results.forEach((r, i) => {
     const t = stocks[i];
     if (r.status !== "fulfilled") { errors.push(`${t}: ${r.reason?.message || "no data"}`); return; }
-    if (r.value) stockEvents[`us:${t}`] = { earnings: r.value.date, earningsEstimated: r.value.estimated };
-    else errors.push(`${t}: no earnings date`);
+    if (r.value?.earnings) stockEvents[`us:${t}`] = { earnings: r.value.earnings.date, earningsEstimated: r.value.earnings.estimated };
+    if (r.value?.kpis?.length) stockKpis[`us:${t}`] = r.value.kpis;
+    if (!r.value?.earnings && !r.value?.kpis?.length) errors.push(`${t}: no stock data`);
   });
 
-  return res.status(200).json({ stockEvents, fetchedAt: new Date().toISOString(), errors });
+  return res.status(200).json({ stockEvents, stockKpis, fetchedAt: new Date().toISOString(), errors });
 }

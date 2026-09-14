@@ -247,11 +247,14 @@ function Field({ label, children, T }) {
 }
 
 // ─── Add Transaction Modal ───
-function AddTransactionModal({ open, onClose, onSave, tickers, T }) {
+function AddTransactionModal({ open, onClose, onSave, tickers, initialTrade, T }) {
   const [form, setForm] = useState({
     market: "us", type: "buy", ticker: "", qty: "", price: "",
     date: new Date().toISOString().split("T")[0], bucket: "Swing (3d-2mo)", notes: "",
   });
+  useEffect(() => {
+    if (open && initialTrade) setForm(p => ({ ...p, ...initialTrade }));
+  }, [open, initialTrade]);
   const set = (k, v) => setForm(p => ({ ...p, [k]: v }));
   const market = MARKETS.find(m => m.id === form.market);
   const IS = mkInput(T), SS = mkSelect(T), BP = mkBtnPrimary(T), BSS = mkBtnSecondary(T);
@@ -804,7 +807,7 @@ function WatchListAddModal({ open, onClose, onSave, T }) {
 }
 
 // ─── Stock Card Modal ───
-function StockCardModal({ open, onClose, holding, cardData, onSave, onSavePrice, T }) {
+function StockCardModal({ open, onClose, holding, cardData, onSave, onSavePrice, onAddTrade, T }) {
   const DEFAULT_KPIS = [
     { label: "P/E Ratio", value: "" }, { label: "Revenue Growth", value: "" },
     { label: "EPS", value: "" }, { label: "Debt/Equity", value: "" },
@@ -880,6 +883,13 @@ function StockCardModal({ open, onClose, holding, cardData, onSave, onSavePrice,
     onClose();
   };
 
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" && e.target.tagName !== "TEXTAREA" && !e.shiftKey) {
+      e.preventDefault();
+      handleSave();
+    }
+  };
+
   const IS = mkInput(T), BP = mkBtnPrimary(T), BSS = mkBtnSecondary(T);
   const mkt = MARKETS.find(m => m.id === (holding?.market || cardData?.market));
   const ticker = holding?.ticker || cardData?.ticker || "";
@@ -898,6 +908,7 @@ function StockCardModal({ open, onClose, holding, cardData, onSave, onSavePrice,
   return (
     <>
       <Modal open={open} onClose={onClose} title={`${mkt?.flag || ""} ${ticker} — Stock Card`} T={T} maxWidth={900}>
+        <div onKeyDown={handleKeyDown}>
         {form.pendingSuggestions && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 14px", background: T.goldSoft, borderRadius: 7, border: `1px solid ${T.gold}44`, marginBottom: 16 }}>
             <span style={{ fontSize: 13, color: T.gold }}>⚡ Pending suggestions from Investment Hub</span>
@@ -1049,11 +1060,15 @@ function StockCardModal({ open, onClose, holding, cardData, onSave, onSavePrice,
         </div>
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 20, paddingTop: 16, borderTop: `1px solid ${T.border}` }}>
-          <button style={{ ...BSS, fontSize: 12 }} onClick={() => setShowImport(true)}>⬇ Import from Investment Hub</button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button style={{ ...BSS, fontSize: 12 }} onClick={() => setShowImport(true)}>⬇ Import from Investment Hub</button>
+            {holding && <button style={{ ...BSS, fontSize: 12 }} onClick={onAddTrade}>＋ Add Trade</button>}
+          </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button style={BSS} onClick={onClose}>Cancel</button>
             <button style={BP} onClick={handleSave}>Save Card</button>
           </div>
+        </div>
         </div>
       </Modal>
       <ImportSuggestionsModal open={showImport} onClose={() => setShowImport(false)} onImport={handleImport} T={T} />
@@ -1120,9 +1135,11 @@ export default function PortfolioTracker() {
   const [syncStatus, setSyncStatus] = useState("synced");
   const [showCardModal, setShowCardModal] = useState(false);
   const [selectedCard, setSelectedCard] = useState(null);
+  const [tradePrefill, setTradePrefill] = useState(null);
   const [showWatchAddModal, setShowWatchAddModal] = useState(false);
   const [draggedWatchId, setDraggedWatchId] = useState(null);
   const [holdingsSort, setHoldingsSort] = useState({ col: "value", dir: "desc" });
+  const [transactionsSort, setTransactionsSort] = useState({ col: "date", dir: "desc" });
   const [fetchingPrices, setFetchingPrices] = useState(false);
   const [calSync, setCalSync] = useState("");
   const [showDataImport, setShowDataImport] = useState(false);
@@ -1401,6 +1418,7 @@ export default function PortfolioTracker() {
       const out = await res.json();
       // Also refresh upcoming stock events (next earnings) for US holdings + watch list. Best-effort, silent.
       let stockEvents = data.stockEvents || {};
+      let stockCards = data.stockCards || {};
       const eventStocks = [...new Set([...stocks, ...(data.watchList || []).filter(w => w.market === "us").map(w => w.ticker)])];
       if (eventStocks.length) {
         try {
@@ -1411,10 +1429,17 @@ export default function PortfolioTracker() {
           });
           const ev = await evRes.json().catch(() => null);
           if (ev) stockEvents = { ...stockEvents, ...(ev.stockEvents || {}) };
+          if (ev?.stockKpis) {
+            stockCards = { ...stockCards };
+            Object.entries(ev.stockKpis).forEach(([key, kpis]) => {
+              if (kpis?.length) stockCards[key] = { ...(stockCards[key] || {}), kpis };
+            });
+          }
         } catch { /* keep existing events */ }
       }
       persist({
         ...data,
+        stockCards,
         currentPrices: { ...data.currentPrices, ...(out.prices || {}) },
         fxRates: { ...data.fxRates, ...(out.fxRates || {}) },
         stockEvents,
@@ -1442,7 +1467,13 @@ export default function PortfolioTracker() {
         body: JSON.stringify({ stocks }),
       });
       const ev = await res.json().catch(() => null);
-      if (ev) persist({ ...data, stockEvents: { ...(data.stockEvents || {}), ...(ev.stockEvents || {}) } });
+      if (ev) {
+        const stockCards = { ...(data.stockCards || {}) };
+        Object.entries(ev.stockKpis || {}).forEach(([key, kpis]) => {
+          if (kpis?.length) stockCards[key] = { ...(stockCards[key] || {}), kpis };
+        });
+        persist({ ...data, stockEvents: { ...(data.stockEvents || {}), ...(ev.stockEvents || {}) }, stockCards });
+      }
     } catch { /* silent */ }
   };
 
@@ -1472,7 +1503,7 @@ export default function PortfolioTracker() {
     const lastDate = last ? new Date(last).toDateString() : null;
     const stale = !last || lastDate !== new Date().toDateString() || (Date.now() - new Date(last).getTime() > 4 * 60 * 60 * 1000);
     if (stale) refreshPrices();
-    fetchEvents();
+    else fetchEvents();
   }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (showLogin) return <LoginModal T={T} />;
@@ -1505,6 +1536,11 @@ export default function PortfolioTracker() {
   const BP = mkBtnPrimary(T);
   const BSS = mkBtnSecondary(T);
   const BUCKET_COLORS = [T.gold, T === DARK ? "#f59e0b" : "#c07800", T.purple];
+  const transactionHeaders = [
+    { key: "date", label: "Date" }, { key: "market", label: "Market" }, { key: "type", label: "Type" },
+    { key: "ticker", label: "Ticker" }, { key: "qty", label: "Qty" }, { key: "price", label: "Price" },
+    { key: "total", label: "Total" }, { key: "bucket", label: "Bucket" }, { key: "notes", label: "Notes" }, { key: "actions", label: "" },
+  ];
 
   return (
     <div style={{
@@ -2038,17 +2074,31 @@ export default function PortfolioTracker() {
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
                     <tr>
-                      {["Date", "Market", "Type", "Ticker", "Qty", "Price", "Total", "Bucket", "Notes", ""].map(h => (
-                        <th key={h} style={{
+                      {transactionHeaders.map(({ key, label }) => (
+                        <th key={key} onClick={() => key !== "actions" && setTransactionsSort(s => ({ col: key, dir: s.col === key && s.dir === "desc" ? "asc" : "desc" }))} style={{
                           textAlign: "left", padding: "10px 12px", fontSize: 11,
-                          color: T.textMuted, fontWeight: 600, borderBottom: `1px solid ${T.border}`,
+                          color: transactionsSort.col === key ? T.gold : T.textMuted, fontWeight: 600, borderBottom: `1px solid ${T.border}`,
                           textTransform: "uppercase", letterSpacing: "0.5px", whiteSpace: "nowrap",
-                        }}>{h}</th>
+                          cursor: key === "actions" ? "default" : "pointer", userSelect: "none",
+                        }}>{label}{key !== "actions" && transactionsSort.col === key && <span style={{ marginLeft: 4 }}>{transactionsSort.dir === "asc" ? "↑" : "↓"}</span>}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {[...filteredTx].sort((a, b) => new Date(b.date) - new Date(a.date)).map(tx => {
+                    {[...filteredTx].sort((a, b) => {
+                      const { col, dir } = transactionsSort;
+                      const value = tx => col === "date" ? new Date(tx.date).getTime()
+                        : col === "market" ? tx.market
+                          : col === "type" ? tx.type
+                            : col === "ticker" ? tx.ticker
+                              : col === "qty" ? tx.qty
+                                : col === "price" ? tx.price
+                                  : col === "total" ? tx.qty * tx.price
+                                    : col === "bucket" ? tx.bucket : tx.notes || "";
+                      const av = value(a), bv = value(b);
+                      if (typeof av === "string") return dir === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
+                      return dir === "asc" ? av - bv : bv - av;
+                    }).map(tx => {
                       const mkt = MARKETS.find(m => m.id === tx.market);
                       return (
                         <tr key={tx.id} style={{ borderBottom: `1px solid ${T.divider}` }}>
@@ -2224,7 +2274,7 @@ export default function PortfolioTracker() {
       </div>
 
       {/* Modals */}
-      <AddTransactionModal open={showTxModal} onClose={() => setShowTxModal(false)} onSave={addTransaction} tickers={tickersByMarket} T={T} />
+      <AddTransactionModal open={showTxModal} onClose={() => { setShowTxModal(false); setTradePrefill(null); }} onSave={addTransaction} tickers={tickersByMarket} initialTrade={tradePrefill} T={T} />
       <AddTopupModal open={showTopupModal} onClose={() => setShowTopupModal(false)} onSave={addTopup} T={T} />
       <UpdatePriceModal open={showPriceModal} onClose={() => setShowPriceModal(false)}
         holdings={analytics.holdings} currentPrices={data.currentPrices} onSave={updatePrices} T={T} />
@@ -2259,6 +2309,13 @@ export default function PortfolioTracker() {
         onSavePrice={(key, price) => {
           const now = new Date().toISOString();
           persist({ ...data, currentPrices: { ...data.currentPrices, [key]: String(price) }, priceEditedAt: { ...(data.priceEditedAt || {}), [key]: now } });
+        }}
+        onAddTrade={() => {
+          const h = selectedCard?.type === "holding" ? analytics.holdings.find(x => `${x.market}:${x.ticker}` === selectedCard.key) : null;
+          if (!h) return;
+          setTradePrefill({ market: h.market, ticker: h.ticker, price: h.currentPrice != null ? String(h.currentPrice) : "", type: "buy" });
+          setShowCardModal(false);
+          setShowTxModal(true);
         }}
         T={T}
       />

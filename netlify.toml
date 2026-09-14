@@ -12,6 +12,11 @@
   to = "/.netlify/functions/prices"
   status = 200
 
+[[redirects]]
+  from = "/api/events"
+  to = "/.netlify/functions/events"
+  status = 200
+
 # SPA fallback for everything else.
 [[redirects]]
   from = "/*"
