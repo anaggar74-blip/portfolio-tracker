@@ -247,7 +247,7 @@ function Field({ label, children, T }) {
 }
 
 // ─── Add Transaction Modal ───
-function AddTransactionModal({ open, onClose, onSave, tickers, initialTrade, T }) {
+function AddTransactionModal({ open, onClose, onSave, tickers, holdings, initialTrade, T }) {
   const [form, setForm] = useState({
     market: "us", type: "buy", ticker: "", qty: "", price: "",
     date: new Date().toISOString().split("T")[0], bucket: "Swing (3d-2mo)", notes: "",
@@ -257,6 +257,8 @@ function AddTransactionModal({ open, onClose, onSave, tickers, initialTrade, T }
   }, [open, initialTrade]);
   const set = (k, v) => setForm(p => ({ ...p, [k]: v }));
   const market = MARKETS.find(m => m.id === form.market);
+  const ownedHolding = (holdings || []).find(h => h.market === form.market && h.ticker === form.ticker.trim().toUpperCase());
+  const ownedQty = ownedHolding?.qty || 0;
   const IS = mkInput(T), SS = mkSelect(T), BP = mkBtnPrimary(T), BSS = mkBtnSecondary(T);
 
   const handleSave = () => {
@@ -300,7 +302,15 @@ function AddTransactionModal({ open, onClose, onSave, tickers, initialTrade, T }
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         <Field label="Quantity" T={T}>
-          <input style={IS} type="number" step="any" placeholder="0" value={form.qty} onChange={e => set("qty", e.target.value)} />
+          <div style={{ display: "flex", gap: 6 }}>
+            <input style={{ ...IS, flex: 1 }} type="number" step="any" min="0" placeholder="0" value={form.qty} onChange={e => set("qty", e.target.value)} />
+            {form.type === "sell" && ownedQty > 0 && (
+              <button type="button" style={{ ...BSS, padding: "6px 10px", fontSize: 12 }} onClick={() => set("qty", String(ownedQty))}>Max</button>
+            )}
+          </div>
+          {form.ticker && <div style={{ fontSize: 11, color: T.textMuted, marginTop: 5 }}>
+            You own: <strong style={{ color: T.textSub, fontFamily: "'JetBrains Mono', monospace" }}>{ownedQty > 0 ? formatNum(ownedQty, ownedQty < 1 ? 8 : 6) : "0"}</strong> {form.ticker.trim().toUpperCase()}
+          </div>}
         </Field>
         <Field label={`Price (${market?.currency})`} T={T}>
           <input style={IS} type="number" step="any" placeholder="0.00" value={form.price} onChange={e => set("price", e.target.value)} />
@@ -2274,7 +2284,7 @@ export default function PortfolioTracker() {
       </div>
 
       {/* Modals */}
-      <AddTransactionModal open={showTxModal} onClose={() => { setShowTxModal(false); setTradePrefill(null); }} onSave={addTransaction} tickers={tickersByMarket} initialTrade={tradePrefill} T={T} />
+      <AddTransactionModal open={showTxModal} onClose={() => { setShowTxModal(false); setTradePrefill(null); }} onSave={addTransaction} tickers={tickersByMarket} holdings={analytics.holdings} initialTrade={tradePrefill} T={T} />
       <AddTopupModal open={showTopupModal} onClose={() => setShowTopupModal(false)} onSave={addTopup} T={T} />
       <UpdatePriceModal open={showPriceModal} onClose={() => setShowPriceModal(false)}
         holdings={analytics.holdings} currentPrices={data.currentPrices} onSave={updatePrices} T={T} />
