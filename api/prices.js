@@ -16,7 +16,10 @@ function yahooSymbol(kind, ticker) {
 }
 
 async function fetchHost(host, symbol) {
-  const url = `${host}${encodeURIComponent(symbol)}?interval=1d&range=1d`;
+  // EGX (.CA): Yahoo's live quote is frozen (stuck in July 2024), but its daily bars are
+  // current, so read the last finished daily close instead of regularMarketPrice.
+  const egx = symbol.endsWith(".CA");
+  const url = `${host}${encodeURIComponent(symbol)}?interval=1d&range=${egx ? "10d" : "1d"}`;
   // Abort each request so a stalled symbol can never hang the whole function
   // (a hang gets the connection killed by the platform → "Failed to fetch" on the client).
   const ctrl = new AbortController();
@@ -27,8 +30,10 @@ async function fetchHost(host, symbol) {
       headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" },
     });
     const json = await res.json();
-    const meta = json?.chart?.result?.[0]?.meta;
-    const price = meta?.regularMarketPrice;
+    const result = json?.chart?.result?.[0];
+    const closes = (result?.indicators?.quote?.[0]?.close || []).filter(c => c !== null && c !== undefined);
+    const last = closes[closes.length - 1];
+    const price = egx ? (last === undefined ? undefined : Math.round(last * 1000) / 1000) : result?.meta?.regularMarketPrice;
     if (price === undefined || price === null) {
       throw new Error(String(json?.chart?.error?.code || res.status));
     }

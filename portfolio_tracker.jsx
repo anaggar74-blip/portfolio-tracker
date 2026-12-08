@@ -1416,13 +1416,14 @@ export default function PortfolioTracker() {
     const open = analytics.holdings.filter(h => h.qty > 0.0001);
     const stocks = [...new Set(open.filter(h => h.market === "us").map(h => h.ticker))];
     const crypto = [...new Set(open.filter(h => h.market === "crypto").map(h => h.ticker))];
+    const egx = [...new Set(open.filter(h => h.market === "egx").map(h => h.ticker))];
     const fx = ["AED", "EGP"];
     setFetchingPrices(true);
     try {
       const res = await fetch("/api/prices", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stocks, crypto, fx }),
+        body: JSON.stringify({ stocks, crypto, egx, fx }),
       });
       if (!res.ok) throw new Error(`Price service returned ${res.status} — run "netlify dev" locally or check Netlify function logs`);
       const out = await res.json();
@@ -1447,13 +1448,18 @@ export default function PortfolioTracker() {
           }
         } catch { /* keep existing events */ }
       }
+      // EGX prices Yahoo returned are live now: drop their manual stamp so the "manual" badge goes.
+      // EGX tickers Yahoo lacks keep their manual price and badge, and stay out of the error banner.
+      const priceEditedAt = { ...(data.priceEditedAt || {}) };
+      Object.keys(out.prices || {}).forEach(k => { if (k.startsWith("egx:")) delete priceEditedAt[k]; });
       persist({
         ...data,
         stockCards,
+        priceEditedAt,
         currentPrices: { ...data.currentPrices, ...(out.prices || {}) },
         fxRates: { ...data.fxRates, ...(out.fxRates || {}) },
         stockEvents,
-        priceMeta: { lastFetchedAt: out.fetchedAt || new Date().toISOString(), errors: out.errors || [] },
+        priceMeta: { lastFetchedAt: out.fetchedAt || new Date().toISOString(), errors: (out.errors || []).filter(e => !e.includes(".CA:")) },
       });
     } catch (e) {
       persist({ ...data, priceMeta: { lastFetchedAt: data.priceMeta?.lastFetchedAt || null, errors: [e.message || "Network error — could not reach price service"] } });
@@ -1882,7 +1888,7 @@ export default function PortfolioTracker() {
                             <td style={{ padding: "10px 12px", fontFamily: "'JetBrains Mono', monospace", color: T.textSub }}>{formatNum(h.avgCost)}</td>
                             <td style={{ padding: "10px 12px", fontFamily: "'JetBrains Mono', monospace", color: h.currentPrice !== null ? T.text : T.textMuted }}>
                               {h.currentPrice !== null ? formatNum(h.currentPrice) : "—"}
-                              {MANUAL_MARKETS.includes(h.market) && (
+                              {(h.market === "adx" || (h.market === "egx" && data.priceEditedAt?.[`${h.market}:${h.ticker}`])) && (
                                 <span title="No live feed for this market — price is entered manually" style={{
                                   display: "block", marginTop: 3, fontSize: 9, fontWeight: 700, letterSpacing: "0.3px",
                                   textTransform: "uppercase", color: T.red, fontFamily: "system-ui, sans-serif",
