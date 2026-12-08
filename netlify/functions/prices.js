@@ -84,6 +84,30 @@ async function tradingViewEgx(tickers) {
   }
 }
 
+// EGX mutual funds are priced by NAV, not traded, so no market feed has them.
+// Read the daily NAV from the fund's EGXBot page ("The last published unit price is X EGP").
+// App ticker -> EGXBot page. Add a fund here when you buy a new one.
+const EGX_FUNDS = {
+  BWA: "beltone-wafra",                          // Beltone Wafra EGX33 Shariah fund
+  CFF: "ci-financial-fintech-sectoral-fund-cff",  // CI Financial and Fintech sectoral fund
+};
+
+async function fetchFund(slug) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(`https://egxbot.com/en/funds/${slug}`, {
+      signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0" },
+    });
+    const text = (await res.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const m = text.match(/last published unit price is ([\d.,]+) EGP/i);
+    if (!m) throw new Error(`fund price not found (HTTP ${res.status})`);
+    return Number(m[1].replace(/,/g, ""));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchOne(symbol) {
   let lastErr;
   for (const host of YF_HOSTS) {
@@ -123,7 +147,9 @@ export async function handler(event) {
 
   const tv = await tradingViewEgx(map.filter(m => m.kind === "egx").map(m => m.ticker));
   const results = await Promise.allSettled(map.map(m =>
-    m.kind === "egx" && tv[m.ticker] !== undefined ? Promise.resolve(tv[m.ticker]) : fetchOne(m.symbol)));
+    m.kind === "egx" && tv[m.ticker] !== undefined ? Promise.resolve(tv[m.ticker])
+    : m.kind === "egx" && EGX_FUNDS[m.ticker] ? fetchFund(EGX_FUNDS[m.ticker])
+    : fetchOne(m.symbol)));
   results.forEach((r, i) => {
     const m = map[i];
     if (r.status !== "fulfilled" || !isFinite(r.value)) {
