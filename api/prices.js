@@ -43,6 +43,34 @@ async function fetchHost(host, symbol) {
   }
 }
 
+// EGX: TradingView's public scanner first (covers more Cairo stocks than Yahoo, e.g. QNBE,
+// KORA, and GTWL which Yahoo refuses from cloud servers; 15-min delayed). Yahoo daily close
+// is the fallback for anything TradingView does not return. Unofficial endpoint: if it
+// fails, everything silently falls back to Yahoo.
+async function tradingViewEgx(tickers) {
+  if (!tickers.length) return {};
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch("https://scanner.tradingview.com/egypt/scan", {
+      method: "POST", signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
+      body: JSON.stringify({ symbols: { tickers: tickers.map(t => `EGX:${t}`) }, columns: ["close"] }),
+    });
+    const json = await res.json();
+    const out = {};
+    (json?.data || []).forEach(r => {
+      const price = r?.d?.[0];
+      if (typeof price === "number" && isFinite(price)) out[String(r.s).replace("EGX:", "")] = price;
+    });
+    return out;
+  } catch {
+    return {};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchOne(symbol) {
   let lastErr;
   for (const host of YF_HOSTS) {
@@ -84,7 +112,9 @@ export default async function handler(req, res) {
     return res.status(200).json({ prices, fxRates, fetchedAt: new Date().toISOString(), errors });
   }
 
-  const results = await Promise.allSettled(map.map(m => fetchOne(m.symbol)));
+  const tv = await tradingViewEgx(map.filter(m => m.kind === "egx").map(m => m.ticker));
+  const results = await Promise.allSettled(map.map(m =>
+    m.kind === "egx" && tv[m.ticker] !== undefined ? Promise.resolve(tv[m.ticker]) : fetchOne(m.symbol)));
   results.forEach((r, i) => {
     const m = map[i];
     if (r.status !== "fulfilled" || !isFinite(r.value)) {
