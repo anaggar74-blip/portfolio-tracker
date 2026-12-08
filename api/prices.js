@@ -72,22 +72,23 @@ async function tradingViewEgx(tickers) {
 }
 
 // EGX mutual funds are priced by NAV, not traded, so no market feed has them.
-// Read the daily NAV from the fund's EGXBot page ("The last published unit price is X EGP").
-// App ticker -> EGXBot page. Add a fund here when you buy a new one.
-const EGX_FUNDS = {
-  BWA: "beltone-wafra",                          // Beltone Wafra EGX33 Shariah fund
-  CFF: "ci-financial-fintech-sectoral-fund-cff",  // CI Financial and Fintech sectoral fund
+// CI Capital publishes its funds' prices on an official page (cicapital.com/fundprice).
+// App ticker -> fund name as it appears there. Other funds (e.g. BWA, Beltone Wafra) have
+// no official page that allows automated reading, so they stay manual in the app.
+const CI_FUNDS = {
+  CFF: "CI Financials and Fintech",
 };
 
-async function fetchFund(slug) {
+async function fetchCiFund(name) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6000);
   try {
-    const res = await fetch(`https://egxbot.com/en/funds/${slug}`, {
+    const res = await fetch("https://www.cicapital.com/fundprice/", {
       signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0" },
     });
-    const text = (await res.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-    const m = text.match(/last published unit price is ([\d.,]+) EGP/i);
+    const text = (await res.text()).replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    const i = text.indexOf(name);
+    const m = i >= 0 ? text.slice(i + name.length, i + name.length + 30).match(/^\s*([\d.,]+)/) : null;
     if (!m) throw new Error(`fund price not found (HTTP ${res.status})`);
     return Number(m[1].replace(/,/g, ""));
   } finally {
@@ -139,7 +140,7 @@ export default async function handler(req, res) {
   const tv = await tradingViewEgx(map.filter(m => m.kind === "egx").map(m => m.ticker));
   const results = await Promise.allSettled(map.map(m =>
     m.kind === "egx" && tv[m.ticker] !== undefined ? Promise.resolve(tv[m.ticker])
-    : m.kind === "egx" && EGX_FUNDS[m.ticker] ? fetchFund(EGX_FUNDS[m.ticker])
+    : m.kind === "egx" && CI_FUNDS[m.ticker] ? fetchCiFund(CI_FUNDS[m.ticker])
     : fetchOne(m.symbol)));
   results.forEach((r, i) => {
     const m = map[i];
